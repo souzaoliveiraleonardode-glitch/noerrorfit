@@ -1,0 +1,1077 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>No Error Fit - Dashboard Local</title>
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+        .container {
+            text-align: center;
+            background-color: #1e1e1e;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 100%;
+            max-width: 500px;
+            margin-bottom: 20px;
+        }
+        .grid-info {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-top: 15px;
+        }
+        .info-box {
+            background-color: #2a2a2a;
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            text-align: left;
+        }
+        .info-box h3 { margin: 0 0 10px 0; font-size: 16px; color: #00adb5; }
+        button {
+            background-color: #00adb5; color: white; border: none;
+            padding: 12px 20px; font-size: 15px; font-weight: bold;
+            border-radius: 6px; cursor: pointer; margin: 10px 5px;
+            transition: background 0.3s;
+        }
+        button:hover { background-color: #007a80; }
+        button:disabled { background-color: #444; cursor: not-allowed; }
+        #relogioPC { font-size: 24px; font-weight: bold; color: #00adb5; margin: 10px 0; }
+        #bateria { color: #00ff88; font-weight: bold; font-size: 20px; }
+        #status { margin-top: 10px; font-size: 14px; color: #bbb; }
+        
+        /* Estilo da Caixa de Histórico (Estilo Terminal) */
+        .log-container {
+            background-color: #000000;
+            color: #00ff00;
+            font-family: 'Courier New', monospace;
+            padding: 15px;
+            border-radius: 8px;
+            height: 120px;
+            overflow-y: auto;
+            text-align: left;
+            font-size: 12px;
+            margin-top: 15px;
+            border: 1px solid #333;
+        }
+        .chart-container {
+            background-color: #1e1e1e; padding: 20px;
+            border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 100%; max-width: 500px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>No Error Fit</h1>
+    <p>Sincronizador e Painel de Controle</p>
+    
+    <!-- Relógio do PC em Tempo Real -->
+    <div id="relogioPC">00:00:00</div>
+    
+    <button id="btnConectar">Conectar Dispositivo</button>
+    <button id="btnEnviarHora" disabled>Sincronizar Agora</button>
+    
+    <div id="status">Status: Desconectado</div>
+
+    <div class="grid-info">
+        <div class="info-box">
+            <h3>Energia</h3>
+            Bateria: <span id="bateria">---</span>
+        </div>
+        <div class="info-box">
+            <h3>Dados do Chip</h3>
+            Fabricante: <span id="chipFabricante">---</span><br>
+            Modelo: <span id="chipModelo">---</span><br>
+            Versão FW: <span id="chipVersao">---</span>
+        </div>
+    </div>
+
+    <!-- Caixa de Histórico de Passos -->
+    <div class="log-container" id="logTerminal">
+        [Painel Inicializado] Aguardando conexão Bluetooth...
+    </div>
+</div>
+
+<div class="chart-container">
+    <canvas id="graficoBateria"></canvas>
+</div>
+
+<script>
+    let dispositivoBluetooth = null, caracteristicaEscrita = null, caracteristicaBateria = null;
+    let loopAtualizacao = null, meuGrafico = null;
+
+    const btnConectar = document.getElementById('btnConectar'), btnEnviarHora = document.getElementById('btnEnviarHora');
+    const txtStatus = document.getElementById('status'), txtBateria = document.getElementById('bateria');
+    const txtFabricante = document.getElementById('chipFabricante'), txtModelo = document.getElementById('chipModelo'), txtVersao = document.getElementById('chipVersao');
+    const logTerminal = document.getElementById('logTerminal');
+
+    // Atualiza o Relógio Digital na tela a cada 1 segundo
+    setInterval(() => {
+        document.getElementById('relogioPC').textContent = new Date().toLocaleTimeString();
+    }, 1000);
+
+    // Função para escrever uma linha no Histórico de Passos
+    function adicionarLog(mensagem) {
+        const hora = new Date().toLocaleTimeString();
+        logTerminal.innerHTML += `<br>[${hora}] ${mensagem}`;
+        logTerminal.scrollTop = logTerminal.scrollHeight; // Rola o texto para baixo sozinho
+    }
+
+    function inicializarGrafico() {
+        const ctx = document.getElementById('graficoBateria').getContext('2d');
+        meuGrafico = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [{
+                    label: 'Nível da Bateria (%)',
+                    data: [],
+                    borderColor: '#00ff88',
+                    backgroundColor: 'rgba(0, 255, 136, 0.1)',
+                    borderWidth: 2, tension: 0.3, fill: true
+                }]
+            },
+            options: {
+                responsive: true,
+                scales: {
+                    y: { min: 0, max: 100, grid: { color: '#333' }, ticks: { color: '#fff' } },
+                    x: { grid: { color: '#333' }, ticks: { color: '#fff' } }
+                },
+                plugins: { legend: { labels: { color: '#fff' } } }
+            }
+        });
+    }
+
+    function adicionarDadosGrafico(porcentagem) {
+        if (!meuGrafico || isNaN(porcentagem)) return;
+        const horario = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (meuGrafico.data.labels.length > 10) {
+            meuGrafico.data.labels.shift();
+            meuGrafico.data.datasets[0].data.shift();
+        }
+        meuGrafico.data.labels.push(horario);
+        meuGrafico.data.datasets[0].data.push(porcentagem);
+        meuGrafico.update();
+    }
+
+    async function lerDadosDoChip(servidor) {
+        adicionarLog("🧠 Lendo memória e informações do chip...");
+        try {
+            const servicoInfo = await servidor.getPrimaryService('device_information');
+            try {
+                const charFab = await servicoInfo.getCharacteristic('manufacturer_name_string');
+                txtFabricante.textContent = new TextDecoder().decode(await charFab.readValue());
+            } catch(e) { txtFabricante.textContent = "Genérico"; }
+            try {
+                const charMod = await servicoInfo.getCharacteristic('model_number_string');
+                txtModelo.textContent = new TextDecoder().decode(await charMod.readValue());
+            } catch(e) { txtModelo.textContent = "N/A"; }
+            try {
+                const charVer = await servicoInfo.getCharacteristic('firmware_revision_string');
+                txtVersao.textContent = new TextDecoder().decode(await charVer.readValue());
+            } catch(e) { txtVersao.textContent = "N/A"; }
+            adicionarLog("📋 Informações do hardware coletadas.");
+        } catch (error) {
+            adicionarLog("⚠️ Dados parciais do chip (serviço padrão oculto).");
+        }
+    }
+
+    async function atualizarBateria() {
+        if (!caracteristicaBateria) return;
+        try {
+            const valor = await caracteristicaBateria.readValue();
+            const nivelBateria = valor.getUint8(0);
+            txtBateria.textContent = `${nivelBateria}%`;
+            adicionarDadosGrafico(nivelBateria);
+            adicionarLog(`🔋 Nível de bateria lido: ${nivelBateria}%`);
+        } catch (error) {
+            console.error(error);
+        }
+    }
+
+    async function sincronizarHoraData() {
+        if (!caracteristicaEscrita) return;
+        try {
+            adicionarLog("🕒 Sincronizando relógio interno do dispositivo...");
+            const agora = new Date();
+            const dataBytes = new Uint8Array([
+                agora.getFullYear() & 0xFF, (agora.getFullYear() >> 8) & 0xFF,
+                agora.getMonth() + 1, agora.getDate(), agora.getHours(),
+                agora.getMinutes(), agora.getSeconds(),
+                agora.getDay() === 0 ? 7 : agora.getDay(), 0, 0
+            ]);
+            await caracteristicaEscrita.writeValue(dataBytes);
+            txtStatus.textContent = `Conectado. Sincronizado às: ${agora.toLocaleTimeString()}`;
+            adicionarLog("✅ Hora e data ajustadas com sucesso!");
+        } catch (error) {
+            adicionarLog("❌ Erro ao empurrar dados de hora.");
+        }
+    }
+
+    btnConectar.addEventListener('click', async () => {
+        try {
+            adicionarLog("🔍 Buscando dispositivos Bluetooth próximos...");
+            dispositivoBluetooth = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: ['current_time', 'battery_service', 'device_information', 0xFFE0, 0xfee7]
+            });
+
+            adicionarLog(`🔌 Conectando ao GATT de: ${dispositivoBluetooth.name || 'Aparelho'}`);
+            const servidor = await dispositivoBluetooth.gatt.connect();
+            
+            await lerDadosDoChip(servidor);
+            
+            try {
+                const servicoBateria = await servidor.getPrimaryService('battery_service');
+                caracteristicaBateria = await servicoBateria.getCharacteristic('battery_level');
+            } catch (e) {}
+
+            const servicos = await servidor.getPrimaryServices();
+            for (let servico of servicos) {
+                const caracteristicas = await servico.getCharacteristics();
+                if (!caracteristicaBateria) caracteristicaBateria = caracteristicas.find(c => c.uuid.includes('2a19'));
+
+
+
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>No Error Fit - Bluetooth Dashboard</title>
+    <!-- Correção da biblioteca do gráfico para rodar perfeitamente -->
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: flex-start;
+            min-height: 100vh;
+            margin: 0;
+            padding: 20px;
+        }
+        .container {
+            text-align: center;
+            background-color: #1e1e1e;
+            padding: 30px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 90%;
+            max-width: 500px;
+            margin-bottom: 20px;
+        }
+        .grid-info {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-top: 15px;
+        }
+        .info-box {
+            background-color: #2a2a2a;
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            text-align: left;
+        }
+        .info-box h3 {
+            margin: 0 0 10px 0;
+            font-size: 16px;
+            color: #00adb5;
+        }
+        button {
+            background-color: #00adb5;
+            color: white;
+            border: none;
+            padding: 12px 24px;
+            font-size: 16px;
+            font-weight: bold;
+            border-radius: 6px;
+            cursor: pointer;
+            margin: 10px;
+            transition: background 0.3s;
+        }
+        button:hover {
+            background-color: #007a80;
+        }
+        button:disabled {
+            background-color: #444;
+            cursor: not-allowed;
+        }
+        #bateria {
+            color: #00ff88;
+            font-weight: bold;
+            font-size: 20px;
+        }
+        #status {
+            margin-top: 15px;
+            font-size: 14px;
+            color: #bbb;
+        }
+        .chart-container {
+            background-color: #1e1e1e;
+            padding: 20px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 90%;
+            max-width: 500px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>No Error Fit</h1>
+    <p>Painel de Controle e Diagnóstico</p>
+    
+    <button id="btnConectar">Conectar Dispositivo</button>
+    <button id="btnEnviarHora" disabled>Sincronizar Agora</button>
+    
+    <div id="status">Status: Desconectado</div>
+
+    <div class="grid-info">
+        <!-- Bloco da Bateria -->
+        <div class="info-box">
+            <h3>Energia</h3>
+            Bateria: <span id="bateria">---</span>
+        </div>
+        
+        <!-- Bloco do Chip / Hardware -->
+        <div class="info-box">
+            <h3>Dados do Chip</h3>
+            Fabricante: <span id="chipFabricante">---</span><br>
+            Modelo: <span id="chipModelo">---</span><br>
+            Versão FW: <span id="chipVersao">---</span>
+        </div>
+    </div>
+</div>
+
+<!-- Container do Gráfico -->
+<div class="chart-container">
+    <canvas id="graficoBateria"></canvas>
+</div>
+
+<script>
+    let dispositivoBluetooth = null;
+    let caracteristicaEscrita = null;
+    let caracteristicaBateria = null;
+    let loopAtualizacao = null;
+    let meuGrafico = null;
+
+    const btnConectar = document.getElementById('btnConectar');
+    const btnEnviarHora = document.getElementById('btnEnviarHora');
+    const txtStatus = document.getElementById('status');
+    const txtBateria = document.getElementById('bateria');
+    
+    const txtFabricante = document.getElementById('chipFabricante');
+    const txtModelo = document.getElementById('chipModelo');
+    const txtVersao = document.getElementById('chipVersao');
+
+    // Inicializa o Gráfico de Linha vazio
+    function inicializarGrafico() {
+        const ctx = document.getElementById('graficoBateria').getContext('2d');
+        meuGrafico = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [], 
+                datasets: [{
+                    label: 'Nível da Bateria (%)',
+                    data: [], 
+                    borderColor: '#00ff88',
+                    backgroundColor: 'rgba(0, 255, 136, 0.1)',
+                    borderWidth: 2,
+                    tension: 0.3,
+                    fill: true
+                }]
+            },
+            options: {
+                responsive: true,
+                scales: {
+                    y: { min: 0, max: 100, grid: { color: '#333' }, ticks: { color: '#fff' } },
+                    x: { grid: { color: '#333' }, ticks: { color: '#fff' } }
+                },
+                plugins: { legend: { labels: { color: '#fff' } } }
+            }
+        });
+    }
+
+    // Adiciona novos dados ao gráfico na tela
+    function adicionarDadosGrafico(porcentagem) {
+        if (!meuGrafico) return;
+        const agora = new Date();
+        const horarioFormatado = agora.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        
+        if (meuGrafico.data.labels.length > 10) {
+            meuGrafico.data.labels.shift();
+            meuGrafico.data.datasets[0].data.shift();
+        }
+        
+        meuGrafico.data.labels.push(horarioFormatado);
+        meuGrafico.data.datasets[0].data.push(porcentagem);
+        meuGrafico.update();
+    }
+
+    // Lê as informações de hardware do Chip
+    async function lerDadosDoChip(servidor) {
+        try {
+            const servicoInfo = await servidor.getPrimaryService('device_information');
+            
+            try {
+                const charFab = await servicoInfo.getCharacteristic('manufacturer_name_string');
+                const valorFab = await charFab.readValue();
+                txtFabricante.textContent = new TextDecoder().decode(valorFab);
+            } catch(e) { txtFabricante.textContent = "N/A"; }
+
+            try {
+                const charMod = await servicoInfo.getCharacteristic('model_number_string');
+                const valorMod = await charMod.readValue();
+                txtModelo.textContent = new TextDecoder().decode(valorMod);
+            } catch(e) { txtModelo.textContent = "N/A"; }
+
+            try {
+                const charVer = await servicoInfo.getCharacteristic('firmware_revision_string');
+                const valorVer = await charVer.readValue();
+                txtVersao.textContent = new TextDecoder().decode(valorVer);
+            } catch(e) { txtVersao.textContent = "N/A"; }
+
+        } catch (error) {
+            console.log("Não foi possível ler todos os dados do chip:", error.message);
+        }
+    }
+
+    async function atualizarBateria() {
+        if (!caracteristicaBateria) return;
+        try {
+            const valor = await caracteristicaBateria.readValue();
+            const nivelBateria = valor.getUint8(0);
+            txtBateria.textContent = `${nivelBateria}%`;
+            adicionarDadosGrafico(nivelBateria);
+        } catch (error) {
+            console.error("Erro ao ler bateria:", error);
+        }
+    }
+
+    async function sincronizarHoraData() {
+        if (!caracteristicaEscrita) return;
+        try {
+            const agora = new Date();
+            const ano = agora.getFullYear();
+            const mes = agora.getMonth() + 1; 
+            const dia = agora.getDate();
+            const hora = agora.getHours();
+            const minuto = agora.getMinutes();
+            const segundo = agora.getSeconds();
+            const diaDaSemana = agora.getDay() === 0 ? 7 : agora.getDay(); 
+
+            const dataBytes = new Uint8Array([
+                ano & 0xFF, (ano >> 8) & 0xFF, mes, dia, hora, minuto, segundo, diaDaSemana, 0, 0
+            ]);
+
+            await caracteristicaEscrita.writeValue(dataBytes);
+            txtStatus.textContent = `Conectado. Auto-ajuste: ${agora.toLocaleTimeString()}`;
+        } catch (error) {
+            console.error("Erro ao sincronizar hora:", error);
+        }
+    }
+
+    function iniciarLoopAutomatico() {
+        sincronizarHoraData();
+        atualizarBateria();
+
+        loopAtualizacao = setInterval(async () => {
+            await sincronizarHoraData();
+            await atualizarBateria();
+        }, 60000); 
+    }
+
+    btnConectar.addEventListener('click', async () => {
+        try {
+            txtStatus.textContent = "Buscando dispositivos...";
+            
+            dispositivoBluetooth = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: ['current_time', 'battery_service', 'device_information', 0xFFE0, 0xfee7]
+            });
+
+            txtStatus.textContent = "Conectando...";
+            const servidor = await dispositivoBluetooth.gatt.connect();
+            
+            txtStatus.textContent = "Lendo chip e recursos...";
+            await lerDadosDoChip(servidor);
+            
+            try {
+                const servicoBateria = await servidor.getPrimaryService('battery_service');
+                caracteristicaBateria = await servicoBateria.getCharacteristic('battery_level');
+            } catch (e) {}
+
+            const servicos = await servidor.getPrimaryServices();
+            for (let servico of servicos) {
+                const caracteristicas = await servico.getCharacteristics();
+                if (!caracteristicaBateria) {
+                    caracteristicaBateria = caracteristicas.find(c => c.uuid.includes('2a19'));
+                }
+                if (!caracteristicaEscrita) {
+                    caracteristicaEscrita = caracteristicas.find(c => c.properties.write || c.properties.writeWithoutResponse);
+                }
+            }
+
+            if (caracteristicaEscrita) {
+
+
+
+
+
+
+
+
+async function conectarPainelRelogio() {
+  try {
+    console.log("Iniciando conexão com o painel...");
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      // Liberamos os canais validados de Bateria (180f) e Informações (180a)
+      optionalServices: [
+        'generic_access',
+        '0000180f-0000-1000-8000-00805f9b34fb',
+        '0000180a-0000-1000-8000-00805f9b34fb'
+      ]
+    });
+
+    const server = await device.gatt.connect();
+    
+    // 1. Puxa e lê a Bateria (Canal 180f -> 2a19)
+    const svcBateria = await server.getPrimaryService('0000180f-0000-1000-8000-00805f9b34fb');
+    const charBateria = await svcBateria.getCharacteristic('00002a19-0000-1000-8000-00805f9b34fb');
+    const valorBateria = await charBateria.readValue();
+    const porcentagem = valorBateria.getUint8(0);
+
+    // 2. Puxa e lê a Versão do Sistema (Canal 180a -> 2a26)
+    const svcInfo = await server.getPrimaryService('0000180a-0000-1000-8000-00805f9b34fb');
+    const charVersao = await svcInfo.getCharacteristic('00002a26-0000-1000-8000-00805f9b34fb');
+    const valorVersao = await charVersao.readValue();
+    const versaoTexto = new TextDecoder('utf-8').decode(valorVersao);
+
+    // 3. Mostra tudo organizado na tela do seu App
+    console.log("=== RELÓGIO CONFIGURADO ===");
+    alert(`Conectado ao: ${device.name}\n🔋 Bateria: ${porcentagem}%\n⚙️ Versão: ${versaoTexto}`);
+
+  } catch (error) {
+    console.error("Erro no painel: ", error.message || error);
+  }
+}
+
+
+<div class="painel-relogio">
+  <h2>📊 Status do Relógio 716</h2>
+  <button id="btnConectar" onclick="conectarPainelRelogio()">🔌 Conectar Relógio</button>
+  
+  <div id="infoRelogio" style="display: none; margin-top: 20px;">
+    <div class="status-card">
+      <span class="icone">🔋</span>
+      <div>
+        <p class="titulo">Nível da Bateria</p>
+        <p id="txtBateria" class="valor">--%</p>
+      </div>
+    </div>
+    
+    <div class="status-card">
+      <span class="icone">⚙️</span>
+      <div>
+        <p class="titulo">Versão do Sistema</p>
+        <p id="txtVersao" class="valor">--</p>
+      </div>
+    </div>
+  </div>
+</div>
+
+
+
+async function conectarPainelRelogio() {
+  try {
+    const device = await navigator.bluetooth.requestDevice({
+      acceptAllDevices: true,
+      optionalServices: [
+        'generic_access',
+        '0000180f-0000-1000-8000-00805f9b34fb', // Serviço de Bateria
+        '0000180a-0000-1000-8000-00805f9b34fb'  // Serviço de Informações
+      ]
+    });
+
+    const server = await device.gatt.connect();
+    
+    // Leitura da Bateria
+    const svcBateria = await server.getPrimaryService('0000180f-0000-1000-8000-00805f9b34fb');
+    const charBateria = await svcBateria.getCharacteristic('00002a19-0000-1000-8000-00805f9b34fb');
+    const valorBateria = await charBateria.readValue();
+    const porcentagem = valorBateria.getUint8(0);
+
+    // Leitura da Versão
+    const svcInfo = await server.getPrimaryService('0000180a-0000-1000-8000-00805f9b34fb');
+    const charVersao = await svcInfo.getCharacteristic('00002a26-0000-1000-8000-00805f9b34fb');
+    const valorVersao = await charVersao.readValue();
+    const versaoTexto = new TextDecoder('utf-8').decode(valorVersao);
+
+    // Atualiza a interface gráfica do seu aplicativo
+    document.getElementById('txtBateria').innerText = porcentagem + "%";
+    document.getElementById('txtVersao').innerText = versaoTexto;
+    document.getElementById('infoRelogio').style.display = "block";
+    document.getElementById('btnConectar').innerText = "✅ Conectado";
+
+  } catch (error) {
+    console.error("Erro no painel: ", error.message || error);
+    alert("Falha ao conectar: " + error.message);
+  }
+}
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dashboard LH716</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+  <div class="dashboard">
+    <header class="dashboard-header">
+      <h1>📊 Painel de Controle</h1>
+      <p>Gerenciador Web para Smartwatch</p>
+    </header>
+
+    <!-- Botão de Conexão Principal -->
+    <button id="btnConectar" class="btn-conectar" onclick="conectarPainelRelogio()">
+      🔌 Conectar Dispositivo
+    </button>
+
+    <!-- Painel de Informações (Fica oculto até a conexão ser feita) -->
+    <div id="painelDados" class="painel-dados" style="display: none;">
+      
+      <!-- Card do Modelo -->
+      <div class="card">
+        <div class="card-icone">⚙️</div>
+        <div class="card-info">
+          <h3>Modelo do Chip</h3>
+          <p id="txtModelo" class="card-valor">Buscando...</p>
+        </div>
+      </div>
+
+      <!-- Card da Bateria -->
+      <div class="card">
+        <div class="card-icone">🔋</div>
+        <div class="card-info">
+          <h3>Nível de Energia</h3>
+          <p id="txtBateria" class="card-valor">--%</p>
+          <!-- Barra de Progresso Visual da Bateria -->
+          <div class="bateria-progresso">
+            <div id="barraBateria" class="bateria-preenchimento" style="width: 0%;"></div>
+          </div>
+        </div>
+      </div>
+
+    </div>
+  </div>
+
+  <script src="script.js"></script>
+</body>
+</html>
+
+
+
+/* Configuração Global */
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+  font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+
+body {
+  background-color: #0f172a; /* Fundo azul escuro espacial */
+  color: #f8fafc;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  padding: 20px;
+}
+
+/* Container do Painel */
+.dashboard {
+  background: #1e293b; /* Fundo dos cards cinza-azulável */
+  border-radius: 16px;
+  padding: 30px;
+  width: 100%;
+  max-width: 450px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.3);
+  border: 1px solid #334155;
+}
+
+.dashboard-header {
+  text-align: center;
+  margin-bottom: 25px;
+}
+
+.dashboard-header h1 {
+  font-size: 24px;
+  color: #38bdf8; /* Azul brilhante */
+  margin-bottom: 5px;
+}
+
+.dashboard-header p {
+  font-size: 14px;
+  color: #94a3b8;
+}
+
+/* Botão de Conectar com Efeito de Brilho */
+.btn-conectar {
+  display: block;
+  width: 100%;
+  background: linear-gradient(135deg, #0284c7, #0369a1);
+  color: white;
+  border: none;
+  padding: 14px;
+  font-size: 16px;
+  font-weight: 600;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: all 0.3s ease;
+  box-shadow: 0 4px 15px rgba(2, 132, 199, 0.2);
+  margin-bottom: 20px;
+}
+
+.btn-conectar:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 20px rgba(2, 132, 199, 0.4);
+  background: linear-gradient(135deg, #0369a1, #075985);
+}
+
+/* Lista de Cards de Status */
+.painel-dados {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+  animation: fadeIn 0.5s ease forwards;
+}
+
+.card {
+  background: #0f172a;
+  border-radius: 12px;
+  padding: 16px;
+  display: flex;
+  align-items: center;
+  gap: 15px;
+  border: 1px solid #1e293b;
+}
+
+.card-icone {
+  font-size: 28px;
+  background: #1e293b;
+  padding: 10px;
+  border-radius: 10px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+}
+
+.card-info h3 {
+  font-size: 14px;
+  color: #94a3b8;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.card-valor {
+  font-size: 20px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+/* Componente de Barra da Bateria */
+.bateria-progresso {
+  background: #334155;
+  border-radius: 5px;
+  height: 8px;
+  width: 180px;
+  margin-top: 8px;
+  overflow: hidden;
+}
+
+.bateria-preenchimento {
+  background: linear-gradient(90deg, #22c55e, #4ade80); /* Verde indicador */
+  height: 100%;
+  border-radius: 5px;
+  transition: width 0.8s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+/* Animação de Entrada suave */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(10px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>No Error Fit - Painel Local</title>
+    <script src="https://jsdelivr.net"></script>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            background-color: #121212;
+            color: #ffffff;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            padding: 20px;
+            margin: 0;
+        }
+        .container {
+            text-align: center;
+            background-color: #1e1e1e;
+            padding: 25px;
+            border-radius: 12px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 100%;
+            max-width: 500px;
+            margin-bottom: 20px;
+        }
+        .grid-info {
+            display: grid;
+            grid-template-columns: 1fr 1fr;
+            gap: 15px;
+            margin-top: 15px;
+        }
+        .info-box {
+            background-color: #2a2a2a;
+            padding: 15px;
+            border-radius: 8px;
+            font-size: 14px;
+            text-align: left;
+        }
+        .info-box h3 { margin: 0 0 10px 0; font-size: 16px; color: #00adb5; }
+        button {
+            background-color: #00adb5; color: white; border: none;
+            padding: 12px 20px; font-size: 15px; font-weight: bold;
+            border-radius: 6px; cursor: pointer; margin: 10px 5px;
+            transition: background 0.3s;
+        }
+        button:hover { background-color: #007a80; }
+        button:disabled { background-color: #444; cursor: not-allowed; }
+        #relogioPC { font-size: 24px; font-weight: bold; color: #00adb5; margin: 10px 0; }
+        #bateria { color: #00ff88; font-weight: bold; font-size: 20px; }
+        #status { margin-top: 10px; font-size: 14px; color: #bbb; }
+        
+        .log-container {
+            background-color: #000000;
+            color: #00ff00;
+            font-family: 'Courier New', monospace;
+            padding: 15px;
+            border-radius: 8px;
+            height: 120px;
+            overflow-y: auto;
+            text-align: left;
+            font-size: 12px;
+            margin-top: 15px;
+            border: 1px solid #333;
+        }
+        .chart-container {
+            background-color: #1e1e1e; padding: 20px;
+            border-radius: 12px; box-shadow: 0 4px 15px rgba(0,0,0,0.5);
+            width: 100%; max-width: 500px;
+        }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h1>No Error Fit</h1>
+    <p>Sincronizador e Painel de Controle</p>
+    
+    <div id="relogioPC">00:00:00</div>
+    
+    <button id="btnConectar">Conectar Dispositivo</button>
+    <button id="btnEnviarHora" disabled>Sincronizar Agora</button>
+    
+    <div id="status">Status: Desconectado</div>
+
+    <div class="grid-info">
+        <div class="info-box">
+            <h3>Energia</h3>
+            Bateria: <span id="bateria">---</span>
+        </div>
+        <div class="info-box">
+            <h3>Dados do Chip</h3>
+            Fabricante: <span id="chipFabricante">---</span><br>
+            Modelo: <span id="chipModelo">---</span><br>
+            Versão FW: <span id="chipVersao">---</span>
+        </div>
+    </div>
+
+    <div class="log-container" id="logTerminal">
+        [Painel Inicializado] Aguardando conexão Bluetooth...
+    </div>
+</div>
+
+<div class="chart-container">
+    <canvas id="graficoBateria"></canvas>
+</div>
+
+<script>
+    let dispositivoBluetooth = null, caracteristicaEscrita = null, caracteristicaBateria = null;
+    let loopAtualizacao = null, meuGrafico = null;
+
+    const btnConectar = document.getElementById('btnConectar'), btnEnviarHora = document.getElementById('btnEnviarHora');
+    const txtStatus = document.getElementById('status'), txtBateria = document.getElementById('bateria');
+    const txtFabricante = document.getElementById('chipFabricante'), txtModelo = document.getElementById('chipModelo'), txtVersao = document.getElementById('chipVersao');
+    const logTerminal = document.getElementById('logTerminal');
+
+    setInterval(() => {
+        document.getElementById('relogioPC').textContent = new Date().toLocaleTimeString();
+    }, 1000);
+
+    function adicionarLog(mensagem) {
+        const hora = new Date().toLocaleTimeString();
+        logTerminal.innerHTML += `<br>[${hora}] ${mensagem}`;
+        logTerminal.scrollTop = logTerminal.scrollHeight;
+    }
+
+    function inicializarGrafico() {
+        const ctx = document.getElementById('graficoBateria').getContext('2d');
+        meuGrafico = new Chart(ctx, {
+            type: 'line',
+            data: {
+                labels: [],
+                datasets: [{
+                    label: 'Nível da Bateria (%)',
+                    data: [],
+                    borderColor: '#00ff88',
+                    backgroundColor: 'rgba(0, 255, 136, 0.1)',
+                    borderWidth: 2, tension: 0.3, fill: true
+                }]
+            },
+            options: {
+                responsive: true,
+                scales: {
+                    y: { min: 0, max: 100, grid: { color: '#333' }, ticks: { color: '#fff' } },
+                    x: { grid: { color: '#333' }, ticks: { color: '#fff' } }
+                },
+                plugins: { legend: { labels: { color: '#fff' } } }
+            }
+        });
+    }
+
+    function adicionarDadosGrafico(porcentagem) {
+        if (!meuGrafico || isNaN(porcentagem)) return;
+        const horario = new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        if (meuGrafico.data.labels.length > 10) {
+            meuGrafico.data.labels.shift();
+            meuGrafico.data.datasets[0].data.shift();
+        }
+        meuGrafico.data.labels.push(horario);
+        meuGrafico.data.datasets[0].data.push(porcentagem);
+        meuGrafico.update();
+    }
+
+    async function lerDadosDoChip(servidor) {
+        adicionarLog("🧠 Lendo memória e informações do chip...");
+        try {
+            const servicoInfo = await servidor.getPrimaryService('device_information');
+            try {
+                const charFab = await servicoInfo.getCharacteristic('manufacturer_name_string');
+                txtFabricante.textContent = new TextDecoder().decode(await charFab.readValue());
+            } catch(e) { txtFabricante.textContent = "Genérico"; }
+            try {
+                const charMod = await servicoInfo.getCharacteristic('model_number_string');
+                txtModelo.textContent = new TextDecoder().decode(await charMod.readValue());
+            } catch(e) { txtModelo.textContent = "N/A"; }
+            try {
+                const charVer = await servicoInfo.getCharacteristic('firmware_revision_string');
+                txtVersao.textContent = new TextDecoder().decode(await charVer.readValue());
+            } catch(e) { txtVersao.textContent = "N/A"; }
+            adicionarLog("📋 Informações do hardware coletadas.");
+        } catch (error) {
+            adicionarLog("⚠️ Dados parciais do chip.");
+        }
+    }
+
+    async function atualizarBateria() {
+        if (!caracteristicaBateria) return;
+        try {
+            const valor = await caracteristicaBateria.readValue();
+            const nivelBateria = valor.getUint8(0);
+            txtBateria.textContent = `${nivelBateria}%`;
+            adicionarDadosGrafico(nivelBateria);
+            adicionarLog(`🔋 Nível de bateria lido: ${nivelBateria}%`);
+        } catch (error) {
+            console.error(error);
+        }
+    }
+
+    async function sincronizarHoraData() {
+        if (!caracteristicaEscrita) return;
+        try {
+            adicionarLog("🕒 Sincronizando relógio interno do dispositivo...");
+            const agora = new Date();
+            const dataBytes = new Uint8Array([
+                agora.getFullYear() & 0xFF, (agora.getFullYear() >> 8) & 0xFF,
+                agora.getMonth() + 1, agora.getDate(), agora.getHours(),
+                agora.getMinutes(), agora.getSeconds(),
+                agora.getDay() === 0 ? 7 : agora.getDay(), 0, 0
+            ]);
+            await caracteristicaEscrita.writeValue(dataBytes);
+            txtStatus.textContent = `Conectado. Sincronizado às: ${agora.toLocaleTimeString()}`;
+            adicionarLog("✅ Hora e data ajustadas com sucesso!");
+        } catch (error) {
+            adicionarLog("❌ Erro ao empurrar dados de hora.");
+        }
+    }
+
+    btnConectar.addEventListener('click', async () => {
+        try {
+            adicionarLog("🔍 Buscando dispositivos Bluetooth próximos...");
+            dispositivoBluetooth = await navigator.bluetooth.requestDevice({
+                acceptAllDevices: true,
+                optionalServices: ['current_time', 'battery_service', 'device_information', 0xFFE0, 0xfee7]
+            });
+
+            adicionarLog(`🔌 Conectando ao GATT de: ${dispositivoBluetooth.name || 'Aparelho'}`);
+            const servidor = await dispositivoBluetooth.gatt.connect();
+            
+            await lerDadosDoChip(servidor);
+            
+            try {
+                const servicoBateria = await servidor.getPrimaryService('battery_service');
+                caracteristicaBateria = await servicoBateria.getCharacteristic('battery_level');
+            } catch (e) {}
+
+            const servicos = await servidor.getPrimaryServices();
+            for (let servico of servicos) {
+                const caracteristicas = await servico.getCharacteristics();
+                if (!caracteristicaBateria) caracteristicaBateria = caracteristicas.find(c => c.uuid.includes('2a19'));
+                if (!caracteristicaEscrita) caracteristicaEscrita = caracteristicas.find(c => c.properties.write || c.properties.writeWithoutResponse);
+            }
+
+            if (caracteristicaEscrita) {
+                txtStatus.textContent = `Conectado: ${dispositivoBluetooth.name || 'Bluetooth'}`;
+                btnEnviarHora.disabled = false; btnConectar.disabled = true;
